@@ -31,7 +31,10 @@ sofa skill list                         # installed skills with author
 sofa skill rm [names...]                # remove skills
 sofa migrate                            # import skills from `npx skills`
 
+sofa mcp add <name> <url> [-H "Key: value"] [-E <env>]      # remote MCP server
+sofa mcp add <name> [-e KEY=value] [-E <env>] -- <cmd> [args]   # local MCP server (command after --)
 sofa mcp list                           # MCPs from sofa.yaml and where they are written
+sofa mcp rm [names...]                  # remove MCPs (also from environments)
 
 sofa env list                           # environments and where they are active
 sofa env edit [name]                    # pick skills and MCPs for an environment
@@ -59,4 +62,4 @@ environments:
 
 Anything you don't want to share through git goes in `~/.sofa/sofa.local.yaml` (same format as `sofa.yaml`) and `~/.sofa/skills.local/`. Both are gitignored and layered on top of the shared config: local MCPs and skills win by name, and environments of the same name are merged.
 
-The commands that edit the config take `-l, --local` to write there instead: `sofa skill add -l`, `sofa skill rm -l`, `sofa env edit -l`, `sofa migrate -l`.
+The commands that edit the config take `-l, --local` to write there instead: `sofa skill add -l`, `sofa skill rm -l`, `sofa env edit -l`, `sofa migrate -l`, `sofa mcp add -l`, `sofa mcp rm -l`.
