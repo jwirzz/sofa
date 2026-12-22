@@ -3,7 +3,7 @@ import { bold, dim } from "@std/fmt/colors";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type Document, isMap, isScalar, isSeq, parse, parseDocument } from "yaml";
 import { home } from "../lib/adapters/mod.ts";
-import { loadConfig, type SkillEntry, sofaHome, userCwd } from "../lib/config.ts";
+import { loadConfig, loadState, saveState, type SkillEntry, sofaHome, userCwd } from "../lib/config.ts";
 import { err, fail, interactive, ok, pick, spinner, warn } from "../lib/ui.ts";
 
 export const skillsDir = () => join(sofaHome(), "skills");
@@ -105,10 +105,59 @@ const installedIn = async (dir: string) =>
     .filter((e) => e.isDirectory).map((e) => e.name).sort();
 const installedSkills = async (local?: boolean) => installedIn(scopedSkillsDir(local));
 
+/**
+ * Runs `npx skills add` for a package or folder into `tmp` and returns the fetched skills (still inside `tmp`),
+ * or null if the skills CLI failed. Skills that could not be installed are reported with err().
+ */
+export async function fetchSkills(pkg: string, names: string[] | undefined, tmp: string, ref?: string) {
+  const args = ["-y", "skills", "add", ref ? `${pkg}#${ref}` : pkg, "-a", "universal", "--copy", "-y", "--json"];
+  if (names?.length) args.push("-s", ...names);
+  // keep skills CLI side effects (global lock, temp files, telemetry) inside tmp
+  const env = {
+    XDG_STATE_HOME: tmp,
+    TMPDIR: tmp,
+    TEMP: tmp,
+    TMP: tmp,
+    DISABLE_TELEMETRY: "1",
+    DO_NOT_TRACK: "1",
+    npm_config_update_notifier: "false",
+  };
+  const stop = spinner(`Fetching ${pkg} …`);
+  const res = await new Deno.Command("npx", { args, cwd: tmp, env, stdin: "null" }).output().finally(stop);
+  const text = new TextDecoder();
+  let results: { name?: string; status: string; path?: string; reason?: string; error?: string }[];
+  try {
+    results = JSON.parse(text.decode(res.stdout));
+  } catch {
+    err(`skills add failed:\n${text.decode(res.stderr)}`);
+    return null;
+  }
+  // the skills CLI records the commit it fetched in skills-lock.json (in its cwd)
+  const lock = await Deno.readTextFile(join(tmp, "skills-lock.json")).then(JSON.parse, () => ({}));
+  const found: { name: string; path: string; commit?: string }[] = [];
+  for (const r of results) {
+    if (r.status === "installed" && r.path && r.name) {
+      found.push({ name: r.name, path: r.path, commit: lock.skills?.[r.name]?.commit });
+    }
+    else err(`${r.name ?? pkg}: ${r.reason ?? r.error ?? r.status}`);
+  }
+  return found;
+}
+
+export const shortRef = (ref?: string) => ref && /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref;
+
+/** Replace `<root>/<dir>` with the freshly fetched skill folder. */
+export async function placeSkill(fetchedPath: string, root: string, dir: string) {
+  await Deno.mkdir(root, { recursive: true });
+  const dest = join(root, dir);
+  await Deno.remove(dest, { recursive: true }).catch(() => {});
+  await Deno.rename(fetchedPath, dest);
+}
+
 const add = new Command("add")
   .alias("install")
   .description("Install skills via the skills CLI into ~/.sofa/skills and record them in sofa.yaml")
-  .argument("<package>", "skill package (e.g. anthropics/skills) or local path")
+  .argument("<package>", "skill package (e.g. anthropics/skills, anthropics/skills#<tag|commit> to pick a version) or local path")
   .option("-s, --skill <names...>", "only install these skills (asks if omitted)")
   .option("-e, --env <names...>", "also add the skills to these environments (asks if omitted)")
   .option("-l, --local", "keep it local: sofa.local.yaml and skills.local/, not synced with git")
@@ -126,33 +175,10 @@ const add = new Command("add")
     };
     globalThis.addEventListener("unload", cleanup); // Ctrl+C in a prompt exits without running finally
     try {
-      const args = ["-y", "skills", "add", localPath ?? pkg, "-a", "universal", "--copy", "-y", "--json"];
-      if (opts.skill) args.push("-s", ...opts.skill);
-      // keep skills CLI side effects (global lock, temp files, telemetry) inside tmp
-      const env = {
-        XDG_STATE_HOME: tmp,
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
-        DISABLE_TELEMETRY: "1",
-        DO_NOT_TRACK: "1",
-        npm_config_update_notifier: "false",
-      };
-      const stop = spinner(`Fetching ${pkg} …`);
-      const res = await new Deno.Command("npx", { args, cwd: tmp, env, stdin: "null" }).output().finally(stop);
-      const text = new TextDecoder();
-      let results: { name?: string; status: string; path?: string; reason?: string; error?: string }[];
-      try {
-        results = JSON.parse(text.decode(res.stdout));
-      } catch {
-        return err(`skills add failed:\n${text.decode(res.stderr)}`);
-      }
-
-      let found: { name: string; path: string }[] = [];
-      for (const r of results) {
-        if (r.status === "installed" && r.path && r.name) found.push({ name: r.name, path: r.path });
-        else err(`${r.name ?? pkg}: ${r.reason ?? r.error ?? r.status}`);
-      }
+      const [source, wantedRef] = fromDisk ? [pkg, undefined] : pkg.split("#", 2);
+      const fetched = await fetchSkills(localPath ?? source, opts.skill, tmp, wantedRef);
+      if (!fetched) return;
+      let found = fetched;
       if (!opts.skill && found.length > 1 && interactive()) {
         const names = await pick(`Which skills from ${bold(pkg)}?`, found.map((r) => ({ value: r.name })));
         found = found.filter((r) => names.includes(r.name));
@@ -166,19 +192,73 @@ const add = new Command("add")
       }
       for (const r of found) {
         const dir = basename(r.path);
-        const dest = join(destRoot, dir);
-        await Deno.remove(dest, { recursive: true }).catch(() => {});
-        await Deno.rename(r.path, dest);
-        setSkill(doc, dir, fromDisk ? { path: `./${basename(destRoot)}/${dir}` } : { source: pkg, skill: r.name });
+        await placeSkill(r.path, destRoot, dir);
+        // always pin to the commit that was actually fetched, even when only a branch or tag was asked for
+        const ref = r.commit ?? wantedRef;
+        const entry: Record<string, string> = fromDisk
+          ? { path: `./${basename(destRoot)}/${dir}` }
+          : { source, skill: r.name, ...(ref && { ref }) };
+        setSkill(doc, dir, entry);
+        if (!fromDisk && r.commit) await recordInstalled(dir, r.commit);
         for (const e of envs) setEnvList(doc, e, "skills", [...new Set([...envList(doc, e, "skills"), dir])]);
         await writeConfig(doc, opts.local);
-        ok(`${bold(r.name)}${opts.local ? dim(" (local)") : ""}${envs.length ? dim(` → ${envs.join(", ")}`) : ""}`);
+        ok(`${bold(r.name)}${entry.ref ? dim(` @${shortRef(entry.ref)}`) : ""}${opts.local ? dim(" (local)") : ""}${envs.length ? dim(` → ${envs.join(", ")}`) : ""}`);
       }
       const created = envs.filter((e) => !known.includes(e));
       if (created.length) ok(`new environment: ${created.map((e) => bold(e)).join(", ")}`);
     } finally {
       cleanup();
     }
+  });
+
+/** remember on this machine which commit a skill folder was fetched at (used by sync to notice a changed ref) */
+export async function recordInstalled(name: string, commit: string) {
+  const state = await loadState(sofaHome());
+  state.installed[name] = commit;
+  await saveState(sofaHome(), state);
+}
+
+const update = new Command("update")
+  .alias("upgrade")
+  .description("Fetch the latest version of skills from their source and pin sofa.yaml to it")
+  .argument("[names...]", "skills to update (default: all skills with a source)")
+  .option("-l, --local", "update the skills of sofa.local.yaml")
+  .action(async (names, opts) => {
+    const doc = await readConfig(opts.local);
+    const skills = (doc.toJS()?.skills ?? {}) as Record<string, SkillEntry>;
+    const targets = (names.length ? names : Object.keys(skills)).filter((n) => {
+      if (!skills[n]) err(`${n}: not in ${opts.local ? "sofa.local.yaml" : "sofa.yaml"} (see sofa skill list)`);
+      else if (!skills[n].source) return names.includes(n) && (warn(`${n}: custom skill, nothing to update`), false);
+      return !!skills[n]?.source;
+    });
+    const bySource = Map.groupBy(targets, (n) => skills[n].source!);
+    const tmp = await Deno.makeTempDir({ dir: sofaHome() });
+    try {
+      for (const [source, group] of bySource) {
+        const found = await fetchSkills(source, group.map((n) => skills[n].skill ?? n), tmp);
+        for (const n of group) {
+          const hit = found?.find((f) => f.name === (skills[n].skill ?? n));
+          if (!hit) {
+            if (found) err(`${n}: not found in ${source} any more`);
+            continue;
+          }
+          const old = skills[n].ref;
+          const same = hit.commit && old === hit.commit && await skillPath(n);
+          if (same) {
+            console.log(dim(`  ${n} already at ${shortRef(old)}`));
+            continue;
+          }
+          await placeSkill(hit.path, scopedSkillsDir(opts.local), n);
+          setSkill(doc, n, { source, skill: skills[n].skill ?? n, ...(hit.commit ? { ref: hit.commit } : {}) });
+          await writeConfig(doc, opts.local);
+          if (hit.commit) await recordInstalled(n, hit.commit);
+          ok(`${bold(n)} ${dim(old ? `${shortRef(old)} → ${shortRef(hit.commit) ?? "latest"}` : `pinned ${shortRef(hit.commit) ?? ""}`)}`);
+        }
+      }
+    } finally {
+      await Deno.remove(tmp, { recursive: true }).catch(() => {});
+    }
+    if (targets.length) console.log(dim("  commit sofa.yaml and the skills folder so your team gets it with sofa sync"));
   });
 
 // owner of the source repo (anthropics/skills, https://github.com/anthropics/skills -> anthropics), "custom" for own skills
@@ -214,7 +294,7 @@ const list = new Command("list")
       const room = cols - nw - aw - 12;
       let desc = await skillDescription(n);
       if (desc.length > room) desc = desc.slice(0, Math.max(room - 1, 0)) + "…";
-      console.log(`${bold(n.padEnd(nw))}  ${authors[i].padEnd(aw)}  ${dim(desc)}${localNames.has(n) ? dim(" [local]") : ""}`);
+      console.log(`${bold(n.padEnd(nw))}  ${authors[i].padEnd(aw)}  ${dim(desc)}${localNames.has(n) ? dim(" [local]") : ""}${catalog[n]?.source ? dim(catalog[n].ref ? ` @${shortRef(catalog[n].ref)}` : " (unpinned)") : ""}`);
     }
   });
 
@@ -254,4 +334,5 @@ export const skill = new Command("skill")
   .description("Manage skills")
   .addCommand(add)
   .addCommand(list)
+  .addCommand(update)
   .addCommand(remove);

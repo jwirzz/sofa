@@ -21,7 +21,9 @@ sofa keeps the skills and MCP servers of all the user's AI agents in one git rep
 - \`sofa skill add <owner/repo> [-s <skill>] [-e <env>] [-l]\`: install from a package (e.g. \`anthropics/skills -s docx\`)
 - \`sofa skill add <./path> [-e <env>] [-l]\`: copy your own skill folder in
 - \`sofa skill list\` / \`sofa skill rm [names...] [-l]\`
+- \`sofa mcp add <name> <url> [-H "Key: value"] [-E env]\` / \`sofa mcp add <name> [-e KEY=value] [-E env] -- <cmd> [args]\`: add a remote or local MCP server (\`-l\` for local config)
 - \`sofa mcp list\`: MCPs and where they are written
+- \`sofa mcp rm [names...]\`: remove MCPs from the config and environments
 - \`sofa env list\`: environments and where they are active
 - \`sofa env edit [name] [-l]\`: pick skills and MCPs for an environment (interactive)
 - \`sofa env use [names...] [-g]\`: activate environments in the current project, or globally with \`-g\` (only \`-g\` writes MCPs into agent configs)

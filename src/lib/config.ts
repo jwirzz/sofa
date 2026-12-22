@@ -24,10 +24,14 @@ export interface Environment {
   skills?: string[];
 }
 
-/** `{ source, skill }` = installed via `npx skills add <source> --skill <skill>`, `{ path }` = custom skill in the sofa repo */
+/**
+ * `{ source, skill, ref }` = installed via `npx skills add <source>#<ref> --skill <skill>` (ref = pinned commit, tag or branch),
+ * `{ path }` = custom skill in the sofa repo
+ */
 export interface SkillEntry {
   source?: string;
   skill?: string;
+  ref?: string;
   path?: string;
 }
 
@@ -113,6 +117,7 @@ export const userCwd = () => Deno.env.get("INIT_CWD") ?? Deno.cwd();
 export interface State {
   active: Record<string, string[]>; // "global" or project path -> active environments (base included when on)
   owned: Record<string, string[]>; // agent id -> MCP names sofa wrote into its global config
+  installed: Record<string, string>; // skill name -> commit sofa fetched it at on this machine
 }
 
 export async function loadState(dir: string): Promise<State> {
@@ -120,9 +125,9 @@ export async function loadState(dir: string): Promise<State> {
     const s = JSON.parse(await Deno.readTextFile(join(dir, ".state.json")));
     // older state files (from `sofa sync`) stored the global environments as a plain list
     const active = Array.isArray(s.active) ? { global: ["base", ...s.active] } : s.active ?? {};
-    return { active, owned: s.owned ?? {} };
+    return { active, owned: s.owned ?? {}, installed: s.installed ?? {} };
   } catch (e) {
-    if (e instanceof Deno.errors.NotFound) return { active: {}, owned: {} };
+    if (e instanceof Deno.errors.NotFound) return { active: {}, owned: {}, installed: {} };
     throw e;
   }
 }

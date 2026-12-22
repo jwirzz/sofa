@@ -1,6 +1,8 @@
 {
   "tasks": {
     "dev": "deno run --watch main.ts",
+    "test": "deno test --allow-env --allow-read --allow-write",
+    "check": "deno check main.ts",
     "sofa": "deno --allow-env --allow-read --allow-write --allow-run main.ts"
   },
   "imports": {
