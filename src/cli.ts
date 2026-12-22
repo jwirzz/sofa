@@ -5,6 +5,8 @@ import { init } from "./commands/init.ts";
 import { migrate } from "./commands/migrate.ts";
 import { mcp } from "./commands/mcp.ts";
 import { skill } from "./commands/skill.ts";
+import { sync } from "./commands/sync.ts";
+import { validate } from "./commands/validate.ts";
 
 const SOFA_ART = String.raw`
  .-="""""""""""=-.
@@ -28,5 +30,7 @@ export function buildProgram() {
   program.addCommand(mcp);
   program.addCommand(env);
   program.addCommand(migrate);
+  program.addCommand(sync);
+  program.addCommand(validate);
   return program;
 }

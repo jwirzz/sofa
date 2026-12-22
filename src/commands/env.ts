@@ -31,11 +31,11 @@ function resolve(cfg: SofaConfig, envs: string[]) {
   }
 }
 
-function dirsFor(global: boolean, agents: string[], quiet = false) {
+function dirsFor(global: boolean, agents: string[], quiet = false, cwd = userCwd()) {
   const dirs = new Set<string>();
   for (const a of agents) {
     const d = AGENT_DIRS[a];
-    if (d) dirs.add(global ? d[1]() : join(userCwd(), d[0]));
+    if (d) dirs.add(global ? d[1]() : join(cwd, d[0]));
     else if (!quiet) warn(`${a}: no skills support in sofa yet, skipped`);
   }
   return dirs;
@@ -55,10 +55,10 @@ async function installedOnly(cfg: SofaConfig, names: string[]) {
 }
 
 // make the agents' skill dirs hold exactly the `wanted` sofa links; anything sofa didn't create is left alone
-async function linkSkills(global: boolean, agents: string[], wanted: string[]) {
+async function linkSkills(global: boolean, agents: string[], wanted: string[], cwd = userCwd()) {
   const srcs = [skillsDir(), localSkillsDir()];
-  const linkDirs = dirsFor(global, agents);
-  for (const dir of dirsFor(global, Object.keys(AGENT_DIRS), true)) {
+  const linkDirs = dirsFor(global, agents, false, cwd);
+  for (const dir of dirsFor(global, Object.keys(AGENT_DIRS), true, cwd)) {
     const keep = linkDirs.has(dir) ? wanted : [];
     let removed = false;
     for (const e of await Array.fromAsync(Deno.readDir(dir)).catch(() => [])) {
@@ -103,6 +103,17 @@ async function writeMcps(cfg: SofaConfig, names: string[], state: State) {
   }
 }
 
+/** Link the skills (and with global scope write the MCPs) of `active`, and record it in `state`. `scope` is "global" or a project path. */
+export async function applyEnvs(cfg: SofaConfig, state: State, scope: string, active: string[]) {
+  const global = scope === "global";
+  const { mcps, skills } = resolve(cfg, active);
+  const wanted = await installedOnly(cfg, skills);
+  await linkSkills(global, cfg.agents, wanted, global ? userCwd() : scope);
+  if (global) await writeMcps(cfg, mcps, state);
+  state.active[scope] = active;
+  return { mcps, skills, wanted };
+}
+
 const use = new Command("use")
   .description("Activate environments: link their skills; with -g also write their MCPs")
   .argument("[names...]", "environments to activate (asks if omitted); base is on unless --no-base")
@@ -121,12 +132,8 @@ const use = new Command("use")
       );
     } else if (opts.base && "base" in cfg.environments) names = ["base", ...names];
     const active = [...new Set(names)];
-    const { mcps, skills } = resolve(cfg, active);
-    const wanted = await installedOnly(cfg, skills);
     if (!cfg.agents.length) warn("no agents in sofa.yaml, nothing to set up");
-    await linkSkills(!!opts.global, cfg.agents, wanted);
-    if (opts.global) await writeMcps(cfg, mcps, state);
-    state.active[key] = active;
+    const { mcps, wanted } = await applyEnvs(cfg, state, key, active);
     await saveState(sofaHome(), state);
 
     ok(`${active.map((a) => bold(a)).join(", ") || "no environment"} active ${scopeLabel(opts.global)}`);
